@@ -1,3 +1,62 @@
 test_setup { from src.provider import xai_provider, xai_driver }
 test "compatible driver preserves xAI options" { p:=xai_provider({"model":"grok-test"}); d:=xai_driver(); e:=d["encode_chat"]({"provider":p,"credential":"secret","messages":[{"role":"user","content":"hi"}],"resolved_options":{"model":"grok-test","reasoning_effort":"high"}}); assert_equal(contains(e["url"],"chat/completions"),1); assert_equal(contains(e["body"],"grok-test"),1) }
 test "driver maps chat response and usage" { r:=xai_driver()["decode_chat"]({"fallback_model":"m","data":{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}}); assert_equal(r["output_text"],"ok"); assert_equal(r["usage"]["total_tokens"],6) }
+
+test "driver preserves tool-turn history and xAI reasoning controls" {
+    provider := xai_provider({"base_url":"https://public.example/v1///","model":"m"})
+    driver := xai_driver()
+    messages := [
+        {"role":"assistant","content":null,"reasoning_content":"plan","tool_calls":[{"id":"call-a"}]},
+        {"role":"tool","content":"result","tool_call_id":"call-a"},
+    ]
+    request := driver["encode_chat"]({
+        "provider":provider,"credential":"fixture-key","messages":messages,
+        "options":{"reasoning_effort":"high","parallel_tool_calls":false},
+        "resolved_options":{"model":"m","stream":true},
+        "payload":{"messages":messages,"stream":true},
+    })
+    body := parse_json(request["body"])
+    assert_equal(body["messages"],messages)
+    assert_equal(body["reasoning_effort"],"high")
+    assert_equal(body["parallel_tool_calls"],false)
+    assert_equal(request["url"],"https://public.example/v1/chat/completions")
+    assert_equal(request["headers"]["Accept"],"text/event-stream")
+    assert_equal(driver["validate"](xai_provider({"base_url":"https:///"}))["ok"],false)
+}
+
+test "driver retains reasoning and null text on a tool-only completion" {
+    message := {"content":null,"reasoning_content":"plan","tool_calls":[{"id":"call-a"}]}
+    decode := xai_driver()["decode_chat"]
+    decoded := decode({"data":{"choices":[{"message":message,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}})
+    assert_equal(decoded["output_text"],"")
+    assert_equal(decoded["tool_calls"],message["tool_calls"])
+    assert_equal(decoded["raw_provider"]["choices"][0]["message"]["reasoning_content"],"plan")
+    assert_equal(decoded["usage"]["total_tokens"],6)
+    assert_equal(decode({"data":{"choices":[]}})["ok"],false)
+    assert_equal(decode({"data":{"error":{"message":"unavailable"}}})["ok"],false)
+}
+
+test "stream stitches interleaved tool deltas and keeps usage and reasoning evidence" {
+    events := [
+        {"id":"chat-a","model":"m","choices":[{"delta":{"reasoning_content":"plan","tool_calls":[{"index":1,"id":"second","function":{"name":"second","arguments":"b"}}]}}]},
+        {"choices":[{"delta":{"content":"Hi","tool_calls":[{"index":0,"id":"first","function":{"name":"first","arguments":"a"}},{"index":1,"function":{"arguments":"2"}}]}}]},
+        {"choices":[{"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"function":{"arguments":"1"}}]}}]},
+        {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}},
+    ]
+    frames := []
+    for event in events { frames = push(frames,"data: "+to_json(event)+"\r\n\r\n") }
+    finish := "data: [DONE]\r\n\r\n"
+    decode := xai_driver()["decode_stream"]
+    result := decode({"chunks":push(frames,finish),"fallback_model":"fallback"})
+    assert_true(result["ok"])
+    assert_equal(result["request_id"],"chat-a")
+    assert_equal(result["model"],"m")
+    assert_equal(result["output_text"],"Hi")
+    assert_equal(result["finish_reason"],"tool_calls")
+    assert_equal(result["tool_calls"][0]["function"]["arguments"],"a1")
+    assert_equal(result["tool_calls"][1]["function"]["arguments"],"b2")
+    assert_equal(result["usage"]["total_tokens"],6)
+    assert_equal(result["raw_provider"]["stream_events"],events)
+    assert_equal(decode({"chunks":frames})["ok"],false)
+    assert_equal(decode({"chunks":[frames[0],finish]})["ok"],false)
+}
