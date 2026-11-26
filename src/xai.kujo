@@ -1,27 +1,226 @@
-# Native xAI OpenAI-compatible chat client with xAI reasoning and tool controls.
-func get(o,k,f) { if type(o)=="dict" && has_key(o,k) { return o[k] }; return f }
-func trim_slash(v) { r:=trim(v); while ends_with(r,"/") { r:=substring(r,0,len(r)-1) }; return r }
-func redact(v,s) { if type(v)=="string" && type(s)=="string" && s!="" { return replace(v,s,"[REDACTED]") }; return v }
-func valid(v) { if type(v)!="string" || trim(v)=="" { return "xAI base URL must be non-empty." }; r:=trim_slash(v); p:=split(r,"/"); if len(p)<3 || contains(r,"@") || contains(r,"?") || contains(r,"#") || contains(r,"\r") || contains(r,"\n") { return "xAI base URL is unsafe." }; if starts_with(lower(r),"https://") { return "" }; return "xAI remote endpoints must use HTTPS." }
-func create_client_impl(config) { if type(config)!="dict" { config:={} }; base:=trim_slash(get(config,"base_url","https://api.x.ai/v1")); key:=get(config,"api_key",null); if type(key)=="null" { key:=env("XAI_API_KEY") }; if type(key)!="string" { key:="" }; return {"base_url":base,"api_key":key,"timeout":get(config,"timeout",60.0),"transport":get(config,"transport",null),"validation_error":valid(base)} }
-func transport_for(c) { if type(get(c,"transport",null))=="function" { return c["transport"] }; return http_request }
-func call(c,path,payload,stream) {
-	if c["validation_error"]!="" { return {"ok":false,"message":c["validation_error"]} }
-	if c["api_key"]=="" { return {"ok":false,"message":"xAI API key is required."} }
-	h:={"Authorization":"Bearer "+c["api_key"],"Content-Type":"application/json"}
-	o:={"method":"POST","timeout":c["timeout"],"_headers":h}; if type(payload)=="dict" { o["_body"]:=to_json(payload) }; if stream { o["stream"]:=true }
-	t:=transport_for(c); result:=t(c["base_url"]+path,o)
-	match result {
-		case Err(e): { return {"ok":false,"message":redact(to_string(e),c["api_key"])} }
-		case Ok(r): {
-			s:=get(r,"_status",0); b:=get(r,"_body",""); d:=null; try { d:=parse_json(b) } except e { d:=null }
-			if s<200 || s>299 { return {"ok":false,"status_code":s,"message":redact(to_string(get(get(d,"error",{}),"message","xAI request failed")),c["api_key"]),"error_body":redact(b,c["api_key"])} }
-			return {"ok":true,"status_code":s,"data":d,"response":r}
-		}
-	}
+# Native xAI Chat Completions and model discovery.
+XAI_BASE := "https://api.x.ai/v1"
+BODY_LIMIT := 8388608
+
+func get(value, key, fallback) {
+    if type(value) == "dict" && has_key(value,key) { return value[key] }
+    return fallback
 }
-export create_client:=create_client_impl
-export chat:=func(options) { return call(create_client_impl({}),"/chat/completions",options,false) }
-export client_chat:=func(c,options) { return call(c,"/chat/completions",options,false) }
-export client_models:=func(c) { t:=transport_for(c); return t(c["base_url"]+"/models",{"method":"GET","timeout":c["timeout"],"_headers":{"Authorization":"Bearer "+c["api_key"]}}) }
-export parse_stream:=func(chunks,body) { combined:=""; if type(chunks)=="array" { for c in chunks { combined:=combined+c } } else { combined:=body }; events:=[]; for block in split(combined,"\n\n") { for line in split(block,"\n") { if starts_with(line,"data:") { raw:=trim(substring(line,5,len(line))); if raw=="[DONE]" { continue }; d:=null; try { d:=parse_json(raw) } except e { return {"ok":false,"events":[]} }; events=push(events,d) } } }; return {"ok":true,"events":events} }
+
+func endpoint(value) {
+    if type(value) != "string" { return "" }
+    url := trim(value)
+    if regex_match(url,"[\\x00-\\x20\\x7f@?#\\\\]") { return "" }
+    if !regex_match(lower(url),"^https://(?:[a-z0-9][a-z0-9.-]*|\\[[0-9a-f:.]+\\])(?::[0-9]{1,5})?(?:/[a-z0-9._~/-]*)?$") { return "" }
+    for part in split(url,"/") {
+        if part == "." || part == ".." { return "" }
+    }
+    port := regex_find_all(split(url,"/")[2],":[0-9]{1,5}$")
+    if len(port) > 0 {
+        number := to_int(substring(port[0],1,len(port[0])))
+        if number < 1 || number > 65535 { return "" }
+    }
+    return regex_replace(url,"/+$","")
+}
+
+func redact(text, key) {
+    if type(text) == "string" && key != "" { return replace(text,key,"[REDACTED]") }
+    return text
+}
+
+func redact_value(value, key) {
+    if key == "" { return value }
+    if type(value) == "string" { return redact(value,key) }
+    if type(value) != "dict" && type(value) != "array" { return value }
+    encoded := to_json(value)
+    key_literal := to_json(key)
+    if contains(encoded,substring(key_literal,1,len(key_literal)-1)) == 0 { return value }
+
+    // Re-encode just the JSON strings so numeric values and arrays retain their types.
+    pattern := "\"(?:[^\"\\\\]|\\\\.)*\""
+    literals := regex_split(encoded,pattern)
+    tokens := regex_find_all(encoded,pattern)
+    segments := range(0,2*len(tokens)+1)
+    for index in range(0,len(tokens)) {
+        segments[2*index] = literals[index]
+        segments[2*index+1] = to_json(redact(parse_json(tokens[index]),key))
+    }
+    segments[len(segments)-1] = literals[len(literals)-1]
+    return parse_json(join(segments,""))
+}
+
+func decode_json(body) {
+    if type(body) != "string" || byte_length(body) > BODY_LIMIT { return null }
+    try { return parse_json(body) } except error { return null }
+}
+
+func provider_error(value) {
+    return type(value) == "dict" && get(value,"error",null) != null
+}
+
+func failure_message(value) {
+    error := get(value,"error",null)
+    if type(error) == "string" && error != "" { return error }
+    message := get(error,"message",get(value,"message",""))
+    if type(message) == "string" && message != "" { return message }
+    return "xAI request failed."
+}
+
+func create_client_impl(config) {
+    base := endpoint(get(config,"base_url",XAI_BASE))
+    key := get(config,"api_key",null)
+    if key == null { key = env("XAI_API_KEY") }
+    if type(key) != "string" { key = "" }
+    problem := ""
+    if base == "" { problem = "xAI base URL must be HTTPS." }
+    return {
+        "base_url":base, "api_key":key, "timeout":get(config,"timeout",60.0),
+        "transport":get(config,"transport",null), "validation_error":problem,
+    }
+}
+
+func request(client, path, method, payload) {
+    base := endpoint(get(client,"base_url",""))
+    if base == "" { return Err("xAI base URL must be HTTPS.") }
+    key := get(client,"api_key","")
+    if type(key) != "string" || key == "" || regex_match(key,"[\\x00-\\x20\\x7f]") {
+        return Err("xAI API key is required and must be a valid bearer value.")
+    }
+    timeout := get(client,"timeout",60.0)
+    if (type(timeout) != "int" && type(timeout) != "float") || timeout <= 0 || timeout-timeout != 0 {
+        return Err("xAI timeout must be a positive finite number.")
+    }
+    if method == "POST" && type(payload) != "dict" { return Err("xAI request must be an object.") }
+    headers := {"Authorization":"Bearer "+key}
+    options := {"method":method,"timeout":timeout,"redirects":"none","max_response_bytes":BODY_LIMIT,"_headers":headers}
+    if method == "POST" {
+        headers["Content-Type"] := "application/json"
+        options["_headers"] = headers
+        options["_body"] := to_json(payload)
+        if get(payload,"stream",false) == true {
+            headers["Accept"] := "text/event-stream"
+            options["_headers"] = headers
+        }
+    }
+    transport := get(client,"transport",null)
+    if type(transport) != "function" { transport = http_request }
+    result := transport(base+path,options)
+    match result {
+        case Err(error): { return Err(redact(to_string(error),key)) }
+        case Ok(wire): {
+            if type(wire) != "dict" { return Err("xAI returned an invalid HTTP response.") }
+            // Convert fixed dictionaries from injected VM callbacks to plain dictionaries.
+            response := merge({},wire)
+            status := get(response,"_status",0)
+            if type(status) != "int" || status < 100 || status > 599 {
+                return Err("xAI returned an invalid HTTP status.")
+            }
+            body := get(response,"_body","")
+            if type(body) != "string" || byte_length(body) > BODY_LIMIT {
+                return Err("xAI returned an invalid or oversized HTTP body.")
+            }
+            safe_response := redact_value(response,key)
+            data := decode_json(body)
+            safe_data := data
+            if data != null {
+                safe_data = redact_value(data,key)
+                if safe_data != data { safe_response["_body"] = to_json(safe_data) }
+            }
+            return Ok({"response":safe_response,"data":safe_data})
+        }
+    }
+}
+
+func response_map(result, streaming, key) {
+    match result {
+        case Err(error): { return {"ok":false,"message":error} }
+        case Ok(value): {
+            response := value["response"]
+            status := response["_status"]
+            body := get(response,"_body","")
+            data := value["data"]
+            if status < 200 || status > 299 || provider_error(data) {
+                return {"ok":false,"status_code":status,"message":failure_message(data),"error_body":body}
+            }
+            if streaming {
+                parsed := parse_stream_impl([],body)
+                if !parsed["ok"] || !parsed["complete"] || len(parsed["events"]) == 0 {
+                    return {"ok":false,"status_code":status,"message":"xAI returned an incomplete or invalid stream."}
+                }
+                events := redact_value(parsed["events"],key)
+                if events != parsed["events"] { response["_body"] = "" }
+                for event in events {
+                    if provider_error(event) { return {"ok":false,"status_code":status,"message":failure_message(event)} }
+                }
+                return {"ok":true,"status_code":status,"data":null,"events":events,"response":response}
+            }
+            if type(data) != "dict" {
+                return {"ok":false,"status_code":status,"message":"xAI returned a malformed JSON response."}
+            }
+            return {"ok":true,"status_code":status,"data":data,"response":response}
+        }
+    }
+}
+
+func parse_stream_impl(chunks, body) {
+    failed := {"ok":false,"events":[],"complete":false}
+    combined := body
+    if type(chunks) == "array" && len(chunks) > 0 {
+        if len(chunks) > 65536 { return failed }
+        size := 0
+        for chunk in chunks {
+            if type(chunk) != "string" { return failed }
+            size = size + byte_length(chunk)
+            if size > BODY_LIMIT { return failed }
+        }
+        combined = join(chunks,"")
+    }
+    if type(combined) != "string" || byte_length(combined) > BODY_LIMIT { return failed }
+    if contains(combined,"\r") > 0 { combined = replace(replace(combined,"\r\n","\n"),"\r","\n") }
+
+    blocks := split(combined,"\n\n")
+    if len(blocks) > 65536 { return failed }
+    events := range(0,len(blocks))
+    count := 0
+    complete := false
+    for block in blocks {
+        data := ""
+        if starts_with(block,"data:") && contains(block,"\n") == 0 {
+            data = trim(substring(block,5,len(block)))
+        } else {
+            lines := []
+            for line in split(block,"\n") {
+                if starts_with(line,"data:") { lines = push(lines,substring(line,5,len(line))) }
+            }
+            data = trim(join(lines,"\n"))
+        }
+        if data == "" { continue }
+        if complete { return failed }
+        if data == "[DONE]" { complete = true; continue }
+        event := decode_json(data)
+        if type(event) != "dict" { return failed }
+        events[count] = event
+        count = count + 1
+    }
+    return {"ok":true,"events":slice(events,0,count),"complete":complete}
+}
+
+func chat_impl(client, options) {
+    streaming := get(options,"stream",false) == true
+    return response_map(request(client,"/chat/completions","POST",options),streaming,get(client,"api_key",""))
+}
+
+export create_client := create_client_impl
+export chat := func(options) { return chat_impl(create_client_impl({}),options) }
+export client_chat := chat_impl
+export client_models := func(client) {
+    match request(client,"/models","GET",null) {
+        case Ok(value): { return Ok(value["response"]) }
+        case Err(error): { return Err(error) }
+    }
+}
+export parse_stream := parse_stream_impl
+export xai_base := XAI_BASE
+export xai_endpoint := endpoint
+export xai_provider_error := provider_error
+export xai_failure_message := failure_message

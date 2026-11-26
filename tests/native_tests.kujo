@@ -1,3 +1,90 @@
-test_setup { from src.xai import create_client, client_chat, parse_stream }
+test_setup { from src.xai import create_client, client_chat, parse_stream, client_models }
 test "client validates host and bearer auth" { c:=create_client({"api_key":"secret","transport":func(url,o) { assert_equal(o["_headers"]["Authorization"],"Bearer secret"); return Ok({"_status":200,"_body":"{\"choices\":[]}"}) }}); assert_true(client_chat(c,{"model":"grok-test","reasoning_effort":"high"})["ok"]); assert_true(create_client({"base_url":"http://remote.example"})["validation_error"]!="") }
 test "stream parser and redaction" { p:=parse_stream(["data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\n\n","data: [DONE]\n\n"],""); assert_true(p["ok"]); assert_equal(len(p["events"]),1); c:=create_client({"api_key":"secret","transport":func(url,o) { return Ok({"_status":401,"_body":"{\"error\":{\"message\":\"secret denied\"}}"}) }}); r:=client_chat(c,{}); assert_equal(contains(r["message"],"secret"),0) }
+
+test "native operations share canonical authenticated HTTPS transport" {
+    transport := func(url, options) {
+        assert_equal(options["redirects"],"none")
+        assert_equal(options["max_response_bytes"],8388608)
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-key")
+        if options["method"] == "GET" {
+            assert_equal(url,"https://public.example:8443/inference/models")
+            assert_equal(has_key(options,"_body"),0)
+            return Ok({"_status":200,"_body":"[]"})
+        }
+        assert_equal(url,"https://public.example:8443/inference/chat/completions")
+        assert_equal(options["_headers"]["Content-Type"],"application/json")
+        assert_equal(parse_json(options["_body"])["reasoning_effort"],"high")
+        return Ok({"_status":200,"_body":"{\"data\":[{\"index\":0,\"embedding\":[0.25,0.5]}]}"})
+    }
+    client := create_client({"base_url":" https://public.example:8443/inference/// ","api_key":"fixture-key","transport":transport})
+    match client_models(client) {
+        case Ok(data): { assert_equal(data["_status"],200); assert_equal(data["_body"],"[]") }
+        case Err(error): { assert_equal(error,"models request should succeed") }
+    }
+    response := client_chat(client,{"model":"fixture","reasoning_effort":"high","messages":[{"role":"user","content":"hello"}]})
+    assert_equal(response["data"]["data"][0]["embedding"],[0.25,0.5])
+}
+
+test "partial configuration fails before invoking the transport" {
+    transport := func(url, options) {
+        assert_equal("transport invoked","transport must be idle")
+        return Err("unexpected call")
+    }
+    missing := create_client({"api_key":"","transport":transport})
+    assert_true(!client_chat(missing,{})["ok"])
+    client := create_client({"api_key":"fixture-key","timeout":0,"transport":transport})
+    assert_true(!client_chat(client,{})["ok"])
+    invalid := create_client({"base_url":"https:///","api_key":"fixture-key","transport":transport})
+    match client_models(invalid) {
+        case Ok(value): { assert_equal("accepted","rejected") }
+        case Err(error): { assert_true(contains(error,"HTTPS") > 0) }
+    }
+}
+
+test "native response preserves shape while redacting nested diagnostics" {
+    client := create_client({"api_key":"fixture-key","transport":func(url,options) {
+        return Ok({"_status":200,"_headers":{"x-trace":"fixture-key"},"_body":"{\"data\":[{\"key\":\"f\\u0069xture-key\",\"usage\":3}]}"})
+    }})
+    response := client_chat(client,{"model":"fixture","input":"hello"})
+    assert_equal(response["data"]["data"][0]["key"],"[REDACTED]")
+    assert_equal(response["data"]["data"][0]["usage"],3)
+    assert_equal(response["response"]["_headers"]["x-trace"],"[REDACTED]")
+    assert_equal(parse_json(response["response"]["_body"]),response["data"])
+}
+
+test "native reports malformed success, provider errors and redirects" {
+    for wire in [
+        {"_status":200,"_body":"invalid"},
+        {"_status":200,"_body":"{\"error\":{\"message\":\"fixture-key denied\"}}"},
+        {"_status":302,"_body":"{\"redirect\":true}"},
+    ] {
+        transport := func(url, options) { return Ok(wire) }
+        client := create_client({"api_key":"fixture-key","transport":transport})
+        response := client_chat(client,{})
+        assert_equal(response["ok"],false)
+        assert_equal(response["status_code"],wire["_status"])
+        assert_equal(contains(to_json(response),"fixture-key"),0)
+    }
+}
+
+test "parser reassembles SSE chunks and preserves terminal state" {
+    wire := ": heartbeat\r\ndata: {\"choices\":\r\ndata: []}\r\n\r\ndata: [DONE]\r\n\r\n"
+    fallback := parse_stream([],wire)
+    assert_true(fallback["ok"])
+    assert_true(fallback["complete"])
+    assert_equal(fallback["events"],[{"choices":[]}])
+    assert_equal(parse_stream([substring(wire,0,24),substring(wire,24,len(wire))],""),fallback)
+    assert_equal(parse_stream([], "data: {}\n\n")["complete"],false)
+    assert_equal(parse_stream([], "data: [DONE]\n\ndata: {}\n\n")["ok"],false)
+}
+
+test "native stream returns validated events" {
+    client := create_client({"api_key":"fixture-key","transport":func(url,options) {
+        assert_equal(options["_headers"]["Accept"],"text/event-stream")
+        return Ok({"_status":200,"_body":"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"})
+    }})
+    response := client_chat(client,{"stream":true})
+    assert_true(response["ok"])
+    assert_equal(response["events"][0]["choices"][0]["delta"]["content"],"Hello")
+}
