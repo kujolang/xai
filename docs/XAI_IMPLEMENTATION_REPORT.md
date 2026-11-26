@@ -6,7 +6,7 @@ Initial Kujo xAI package for the documented xAI OpenAI-compatible HTTP API, with
 
 ## Official API Evidence / Evidence Date
 
-xAI's official SDK documents `XAI_API_KEY`, clients, chat, function calling, image understanding/generation, structured outputs, and model-specific reasoning. xAI documentation documents bearer authentication, `api.x.ai`, and streaming. Evidence date: 2026-08-27.
+xAI's official SDK documents `XAI_API_KEY`, clients, chat, function calling, image understanding/generation, structured outputs, and model-specific reasoning. The current package uses the documented xAI Chat Completions endpoint with bearer authentication. Chat Completions supports model-specific `reasoning_effort`. Encrypted reasoning continuity requires the separately documented Responses API. [Chat Completions reference](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions) · [Reasoning documentation](https://docs.x.ai/developers/model-capabilities/text/reasoning)
 
 ## Protocol Classification
 
@@ -22,7 +22,7 @@ Native client: `src/xai.kujo`; AI SDK adapter: `src/provider.kujo`; root exports
 
 ## Kujo Requirement / AI SDK Dependency
 
-Kujo >= 1.0.2; `github:kujolang/ai-sdk@v1.1.0`.
+Current source requires Kujo 1.4.0 for the native byte limit and VM compatibility gate. The tagged v0.1.2 release supports Kujo 1.0.2. The AI SDK dependency remains on release v1.1.0.
 
 ## Authentication / Native Semantics / Streaming
 
@@ -38,7 +38,7 @@ Prompt/completion/total usage maps where supplied. Native error payloads and pro
 
 ## AI SDK Driver / Security / Tests
 
-Pure descriptor/decoder hooks with no network I/O or policy bypass. Two deterministic offline files plus installed consumer smoke are included.
+Pure descriptor/decoder hooks with no network I/O or policy bypass. The offline gate covers native transport, driver normalization, and execution through the compiled VM. The installed consumer smoke covers the public package exports.
 
 ## Clean-Room Install / Installed Consumer Smoke
 

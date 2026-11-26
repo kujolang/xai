@@ -1,2 +1,10 @@
-test_setup { from xai import create_client, client_chat, xai_provider }
+test_setup { from xai import create_client, client_chat, xai_provider, xai_driver }
 test "installed exports resolve" { c:=create_client({"api_key":"fixture","transport":func(url,o) { return Ok({"_status":200,"_body":"{\"choices\":[]}"}) }}); assert_true(client_chat(c,{})["ok"]); assert_equal(type(xai_provider({})),"dict") }
+
+test "installed driver resolves the native stream parser" {
+    driver := xai_driver()
+    body := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+    stream := driver["decode_stream"]({"body_text":body})
+    assert_true(stream["ok"])
+    assert_equal(stream["output_text"],"ok")
+}

@@ -10,11 +10,11 @@ stage = "experimental"
 stability = "early"
 public_api = true
 [kujo]
-minimum_version = "1.0.2"
+minimum_version = "1.4.0"
 entry = "xai.kujo"
 sources = ["src", "."]
-includes = ["docs", "examples", "README.md", "CHANGELOG.md", "tests", "AGENTS.md", "docs/XAI_IMPLEMENTATION_REPORT.md", "docs/XAI_PROVIDER_PACKAGE_CONFORMANCE.md"]
-excludes = [".git", "dist", "build", "kennel_packages"]
+includes = ["docs", "examples", "README.md", "CHANGELOG.md", "scripts", "tests", "AGENTS.md", "docs/XAI_IMPLEMENTATION_REPORT.md", "docs/XAI_PROVIDER_PACKAGE_CONFORMANCE.md"]
+excludes = [".git", "dist", "build", "kennel_packages", ".loop-engineering"]
 [dependencies]
 ai-sdk = { source = "github:kujolang/ai-sdk", ref = "v1.1.0" }
 [scripts]

@@ -8,6 +8,8 @@ xAI Grok support for Kujo through the compatible HTTP API, with xAI-specific con
 
 ## Install
 
+The current source requires Kujo 1.4.0 or later. The tagged v0.1.2 release supports Kujo 1.0.2.
+
 ```bash
 kujo run /path/to/kennel/kennel.kujo \
   -- add github:kujolang/xai@v0.1.2 \
@@ -34,12 +36,16 @@ request := {
 
 result := client_chat(client, request)
 
+if !result["ok"] {
+    print(result["message"])
+    exit(1)
+}
 print(result["data"]["choices"][0]["message"]["content"])
 ```
 
 ## Native API
 
-The native layer preserves xAI response fields, reasoning controls, tools, multimodal inputs, and usage. xAI also maintains a separate SDK/protocol surface; this package's HTTP path is intentionally explicit.
+The native layer preserves Chat Completions response fields, reasoning controls, tools, multimodal inputs, and usage. Set `stream: true` to receive completed SSE events in the native result. `client_models` returns the transport `Result` and its HTTP status.
 
 ## AI SDK integration
 
@@ -47,7 +53,7 @@ The native layer preserves xAI response fields, reasoning controls, tools, multi
 
 ## Authentication and security
 
-Set `XAI_API_KEY`. Remote endpoints require HTTPS; embedded credentials, header injection, and secret leakage are rejected.
+Set `XAI_API_KEY`. The native client requires an HTTPS endpoint and a valid bearer value, disables redirects, caps response bodies at 8 MiB, and redacts the configured key from returned diagnostics.
 
 ## Testing and documentation
 
@@ -56,4 +62,4 @@ bash scripts/release_quality_gate.sh
 bash scripts/verify_installed_package.sh
 ```
 
-The default gate is deterministic and offline. See [docs/](docs/) for implementation and Contract v1 evidence.
+The default release gate is deterministic and offline. The installed-package check fetches the public v0.1.2 tag by default. See [docs/](docs/) for implementation and Contract v1 evidence.
