@@ -147,8 +147,7 @@ func decode_stream(context, parser, failed) {
         if failed(event) { return {"ok":false} }
         if model == "" { model = get(event,"model","") }
         if request_id == "" { request_id = get(event,"id","") }
-        event_usage := get(event,"usage",null)
-        if type(event_usage) == "dict" { counts = usage(event_usage) }
+        if has_key(event,"usage") && type(event["usage"]) == "dict" { counts = usage(event["usage"]) }
         choices := get(event,"choices",[])
         if type(choices) != "array" { return {"ok":false} }
         text[index] = ""
