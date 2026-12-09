@@ -98,3 +98,23 @@ test "malformed native replies return a transport contract error" {
         assert_equal(reply["message"],"xAI transport must return a Result.")
     }
 }
+
+test "native streaming preserves JSON literal values when redacting replies" {
+    client := create_client({"api_key":"true","transport":func(url,options) {
+        return Ok({"_status":200,"_body":"data: {\"ready\":true,\"message\":\"true\"}\n\ndata: [DONE]\n\n"})
+    }})
+    response := client_chat(client,{"stream":true})
+    assert_true(response["ok"])
+    assert_true(response["events"][0]["ready"])
+    assert_equal(response["events"][0]["message"],"[REDACTED]")
+}
+
+test "native JSON receipt preserves literals when no string requires redaction" {
+    wire := "{ \"ready\": true }"
+    client := create_client({"api_key":"true","transport":func(url,options) {
+        return Ok({"_status":200,"_body":wire})
+    }})
+    response := client_chat(client,{})
+    assert_true(response["ok"])
+    assert_equal(response["response"]["_body"],wire)
+}

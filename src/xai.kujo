@@ -125,9 +125,10 @@ func request(client, path, method, payload) {
             safe_data := data
             if data != null {
                 safe_data = redact_value(data,key)
+                safe_response["_body"] = body
                 if safe_data != data { safe_response["_body"] = to_json(safe_data) }
             }
-            return Ok({"response":safe_response,"data":safe_data})
+            return Ok({"response":safe_response,"data":safe_data,"wire_body":body})
         }
     }
 }
@@ -144,7 +145,7 @@ func response_map(result, streaming, key) {
                 return {"ok":false,"status_code":status,"message":failure_message(data),"error_body":body}
             }
             if streaming {
-                parsed := parse_stream_impl([],body)
+                parsed := parse_stream_impl([],value["wire_body"])
                 if !parsed["ok"] || !parsed["complete"] || len(parsed["events"]) == 0 {
                     return {"ok":false,"status_code":status,"message":"xAI returned an incomplete or invalid stream."}
                 }
