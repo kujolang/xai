@@ -105,6 +105,7 @@ func request(client, path, method, payload) {
     transport := get(client,"transport",null)
     if type(transport) != "function" { transport = http_request }
     result := transport(base+path,options)
+    if type(result) != "result" { return Err("xAI transport must return a Result.") }
     match result {
         case Err(error): { return Err(redact(to_string(error),key)) }
         case Ok(wire): {
