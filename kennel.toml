@@ -16,7 +16,7 @@ sources = ["src", "."]
 includes = ["docs", "examples", "README.md", "CHANGELOG.md", "scripts", "tests", "AGENTS.md", "docs/XAI_IMPLEMENTATION_REPORT.md", "docs/XAI_PROVIDER_PACKAGE_CONFORMANCE.md"]
 excludes = [".git", "dist", "build", "kennel_packages", ".loop-engineering"]
 [dependencies]
-ai-sdk = { source = "github:kujolang/ai-sdk", ref = "v1.1.0" }
+ai-sdk = { source = "github:kujolang/ai-sdk", commit = "2295433e185e117106c9c90a1e10b5eba937955a" }
 [scripts]
 test = "bash scripts/release_quality_gate.sh"
 verify-offline = "bash scripts/release_quality_gate.sh"
