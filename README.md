@@ -1,6 +1,6 @@
 # Kujo xAI Provider
 
-[![Version](https://img.shields.io/badge/version-0.1.2-black)](https://github.com/kujolang/xai/releases/tag/v0.1.2)
+[![Version](https://img.shields.io/badge/version-0.2.0-black)](https://github.com/kujolang/xai/releases/tag/v0.2.0)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-white.svg)](https://github.com/kujolang/kujo)
 
@@ -8,11 +8,13 @@ xAI Grok support for Kujo through the compatible HTTP API, with xAI-specific con
 
 ## Install
 
-The current source requires Kujo 1.4.0 or later. The tagged v0.1.2 release supports Kujo 1.0.2.
+Verified offline with Kujo 1.11.0 and Kennel 1.2.1. The package pins AI SDK v1.1.0.
+
+The current source requires Kujo 1.4.0 or later.
 
 ```bash
 kujo run /path/to/kennel/kennel.kujo \
-  -- add github:kujolang/xai@v0.1.2 \
+  -- add github:kujolang/xai@v0.2.0 \
   --alias xai
 kujo run /path/to/kennel/kennel.kujo -- install
 export XAI_API_KEY=your-key
@@ -62,4 +64,4 @@ bash scripts/release_quality_gate.sh
 bash scripts/verify_installed_package.sh
 ```
 
-The default release gate is deterministic and offline. The installed-package check fetches the public v0.1.2 tag by default. See [docs/](docs/) for implementation and Contract v1 evidence.
+The default release gate is deterministic and offline. The installed-package check fetches the public v0.2.0 tag by default. See [docs/](docs/) for implementation and Contract v1 evidence.
